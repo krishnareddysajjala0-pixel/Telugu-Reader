@@ -1,74 +1,38 @@
-# తెలుగు PDF సహాయకుడు (Telugu PDF AI Assistant)
+# త్రైత గ్రంథాలయ AI (Thraitha Granthalu AI)
 
-A fullstack web application designed specifically for **Telugu PDF documents**. It reads, analyzes, extracts, and answers questions using **Voice (Speech-to-Text)** or **Text**, speaks answers aloud in natural Telugu **(Text-to-Speech)**, and **remembers all uploaded PDFs across sessions**.
-
----
-
-## 🌟 Key Features
-
-1. **Telugu PDF Extraction & Scanned Document OCR**:
-   - Reads digital Telugu Unicode PDFs directly using PyMuPDF.
-   - For scanned PDFs or non-standard legacy Telugu fonts, it uses **Gemini Vision OCR** to transcribe Telugu text faithfully.
-   - View extracted text page by page in the built-in Document Reader.
-
-2. **Voice & Text Q&A in Telugu**:
-   - Ask questions by typing in Telugu or speaking through the microphone using the **Web Speech API (`te-IN`)**.
-   - Answers are generated using **Gemini 2.5 Flash** in clear, polite, and fluent Telugu.
-
-3. **Read Aloud (Telugu Text-to-Speech)**:
-   - High-quality native Telugu audio generation via **gTTS**.
-   - Listen to the document summary, read any page aloud, or automatically listen to AI answers.
-
-4. **Persistent Memory & Document Library**:
-   - All uploaded PDFs, page text, summaries, and conversation history are saved in a local SQLite database (`data/telugu_rag.db`).
-   - Switch between **"అన్ని PDFలు (All Documents)"** to query across your entire library, or focus on a specific document.
-
-5. **Local & Easy to Configure**:
-   - Paste your free Google Gemini API key right inside the app's **Settings (సెట్టింగ్స్)** modal or put it in a `.env` file.
+`D:\granthalu` లో ఉన్న 99 తెలుగు ఆధ్యాత్మిక గ్రంథాలపై తెలుగు టెక్స్ట్ & వాయిస్ ద్వారా ప్రశ్నలు అడిగి, ఖచ్చితమైన పుస్తక రిఫరెన్సులు పొందే మరియు పుస్తకాలను బిగ్గరగా చదివి వినిపించే **Python FastAPI Backend + Android Jetpack Compose App**.
 
 ---
 
-## 🚀 Quick Start
+## 1. Backend సెటప్ & అమలు (Python)
 
-### 1. Requirements
-Ensure Python 3.10+ is installed. Dependencies are listed in `requirements.txt`:
-```bash
-pip install -r requirements.txt
-```
+1. `backend\.env.example` ఫైల్‌ను `backend\.env` గా కాపీ చేసి మీ **Gemini API Key** ఇవ్వండి:
+   ```powershell
+   cd C:\Users\KRISH\.gemini\antigravity\scratch\thraitha-ai-app\backend
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+   (`GEMINI_API_KEY=...` మరియు `GRANTHALU_DIR=D:\granthalu`)
 
-### 2. Launch the Application
-Run the launcher script:
-```bash
-python run.py
-```
-This will automatically launch the FastAPI server and open your browser at `http://127.0.0.1:8000`.
+2. 99 పుస్తకాల టెక్స్ట్ ఇండెక్సింగ్ (ఇప్పటికే `backend\data\granthalu.db` లో ఇండెక్స్ చేయబడింది; మళ్ళీ రన్ చేయాలంటే):
+   ```powershell
+   python -m app.ingest --source D:\granthalu
+   ```
+   *(ఐచ్ఛికం — ఇంకా లోతైన అర్థాధారిత సెర్చ్ కోసం Gemini Vector Embeddings కూడా జతచేయాలంటే `GEMINI_API_KEY` సెట్ చేసిన తర్వాత `python -m app.ingest --source D:\granthalu --embed` రన్ చేయండి.)*
 
-### 3. Setup Gemini API Key
-- Click the **సెట్టింగ్స్ (Settings)** icon in the top right.
-- Paste your Gemini API key (obtainable for free from [Google AI Studio](https://aistudio.google.com/)).
-- Click **సేవ్ చేయండి (Save)**.
+3. Backend సర్వర్ ప్రారంభించండి:
+   ```powershell
+   uvicorn app.main:app --host 0.0.0.0 --port 8000
+   ```
+   - బ్రాజర్‌లో `http://127.0.0.1:8000/api/health` ద్వారా చెక్ చేయవచ్చు.
 
 ---
 
-## 📁 Project Structure
+## 2. Android యాప్ (`android/`) రన్ చేయడం
 
-```text
-telugu-pdf-rag/
-├── backend/
-│   ├── database.py       # SQLite database layer for documents, pages, chat & settings
-│   ├── llm_service.py    # Gemini LLM integration for Telugu Q&A, summaries & OCR
-│   ├── pdf_processor.py  # PyMuPDF extractor and scanned document OCR pipeline
-│   ├── tts_service.py    # Telugu Text-to-Speech (gTTS) audio synthesizer and cache
-│   └── main.py           # FastAPI backend server and REST API endpoints
-├── frontend/
-│   ├── index.html        # Modern responsive Telugu UI (Tailwind CSS & Lucide icons)
-│   └── static/
-│       ├── app.js        # State, Web Speech voice input, audio player, & chat logic
-│       └── style.css     # Custom Telugu typography and mic recording animations
-├── data/
-│   ├── uploads/          # Saved PDF documents
-│   ├── audio/            # Generated Telugu audio cache (.mp3)
-│   └── telugu_rag.db     # SQLite persistent database
-├── run.py                # One-click launcher with automatic browser opening
-└── requirements.txt      # Python dependencies
-```
+1. **Android Studio** లో `C:\Users\KRISH\.gemini\antigravity\scratch\thraitha-ai-app\android` ఫోల్డర్‌ను ఓపెన్ చేయండి.
+2. **Emulator** లో టెస్ట్ చేస్తే యాప్ డిఫాల్ట్‌గా `http://10.0.2.2:8000` ద్వారా మీ PC లోని సర్వర్‌కు కనెక్ట్ అవుతుంది.
+3. **అసలు Android ఫోన్** లో Wi-Fi ద్వారా టెస్ట్ చేస్తే:
+   - PC లో `ipconfig` తో మీ IPv4 చిరునామా చూడండి (ఉదా: `192.168.1.15`).
+   - యాప్‌లోని పై-కుడి **Settings (⚙)** ఐకాన్ నొక్కి `http://192.168.1.15:8000` ఇచ్చి సేవ్ చేయండి.
+   - తెలుగు వాయిస్ (STT/TTS) సరిగ్గా పనిచేయడానికి ఫోన్ Settings లో **Speech Recognition and Synthesis from Google** (`te-IN`) అందుబాటులో ఉండేలా చూసుకోండి.

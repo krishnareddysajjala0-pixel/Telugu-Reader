@@ -1,29 +1,21 @@
-# Python cache
+# Python / Backend
 __pycache__/
 *.py[cod]
-*$py.class
-*.pyd
-*.so
-.Python
-env/
+.venv/
 venv/
-ENV/
+backend/.env
+backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
 
-# Environment Variables & Secrets
-.env
-*.env
-
-# Local Database & User Uploads
-data/*.db
-data/telugu_rag.db
-data/uploads/*
-!data/uploads/.gitkeep
-data/audio/*
-!data/audio/.gitkeep
-*.mp3
-
-# Editor / System files
-.vscode/
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+*.iml
 .idea/
-.DS_Store
-Thumbs.db
+*.apk
+*.aab
+*.keystore
+*.jks
