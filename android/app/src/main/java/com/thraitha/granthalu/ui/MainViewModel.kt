@@ -34,10 +34,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("thraitha_prefs", Context.MODE_PRIVATE)
     private val initialUrl = prefs.getString("base_url", "http://10.0.2.2:8000") ?: "http://10.0.2.2:8000"
+    private val initialVoiceEngine = prefs.getString("voice_engine", "server") ?: "server"
+    private val initialGeminiVoice = prefs.getString("gemini_voice", "Kore") ?: "Kore"
     private val api = ApiClient(initialUrl)
 
     private val _baseUrl = MutableStateFlow(initialUrl)
     val baseUrl: StateFlow<String> = _baseUrl.asStateFlow()
+
+    private val _voiceEngine = MutableStateFlow(initialVoiceEngine)
+    val voiceEngine: StateFlow<String> = _voiceEngine.asStateFlow()
+
+    private val _geminiVoice = MutableStateFlow(initialGeminiVoice)
+    val geminiVoice: StateFlow<String> = _geminiVoice.asStateFlow()
 
     private val _currentTab = MutableStateFlow(AppTab.ASK)
     val currentTab: StateFlow<AppTab> = _currentTab.asStateFlow()
@@ -136,12 +144,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _readerFontSp.value = (_readerFontSp.value + delta).coerceIn(14, 28)
     }
 
-    fun saveBaseUrl(newUrl: String) {
+    fun saveSettings(newUrl: String, newVoiceEngine: String, newGeminiVoice: String) {
         val cleaned = newUrl.trim().trimEnd('/')
-        if (cleaned.isBlank()) return
-        prefs.edit().putString("base_url", cleaned).apply()
-        _baseUrl.value = cleaned
-        api.baseUrl = cleaned
+        if (cleaned.isNotBlank()) {
+            prefs.edit().putString("base_url", cleaned).apply()
+            _baseUrl.value = cleaned
+            api.baseUrl = cleaned
+        }
+        prefs.edit()
+            .putString("voice_engine", newVoiceEngine)
+            .putString("gemini_voice", newGeminiVoice)
+            .apply()
+        _voiceEngine.value = newVoiceEngine
+        _geminiVoice.value = newGeminiVoice
         refreshAll()
     }
 
@@ -206,7 +221,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (res.intent == "read_book" && res.readBookId != null) {
                     openBookAndPlay(res.readBookId, res.readStartChunk, autoPlay = true)
                 } else if (_autoSpeak.value && res.spokenReply.isNotBlank()) {
-                    ReadAloudService.speakReply(getApplication(), res.spokenReply)
+                    ReadAloudService.speakReply(
+                        context = getApplication(),
+                        baseUrl = _baseUrl.value,
+                        text = res.spokenReply,
+                        voiceEngine = _voiceEngine.value,
+                        voiceName = _geminiVoice.value
+                    )
                 }
             } catch (e: Exception) {
                 _messages.value = _messages.value + ChatMessage(
@@ -223,7 +244,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun speakMessage(msg: ChatMessage) {
         val toSpeak = msg.spokenReply.ifBlank { msg.text }
         if (toSpeak.isNotBlank()) {
-            ReadAloudService.speakReply(getApplication(), toSpeak)
+            ReadAloudService.speakReply(
+                context = getApplication(),
+                baseUrl = _baseUrl.value,
+                text = toSpeak,
+                voiceEngine = _voiceEngine.value,
+                voiceName = _geminiVoice.value
+            )
         }
     }
 
@@ -267,7 +294,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         bookTitle = book.titleTe,
                         startChunk = targetChunk,
                         totalChunks = chunkPair.first,
-                        rate = playbackState.value.speechRate
+                        rate = playbackState.value.speechRate,
+                        voiceEngine = _voiceEngine.value,
+                        voiceName = _geminiVoice.value
                     )
                 }
             } catch (e: Exception) {
@@ -313,7 +342,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bookTitle = book.titleTe,
             startChunk = chunkIndex,
             totalChunks = book.totalChunks,
-            rate = playbackState.value.speechRate
+            rate = playbackState.value.speechRate,
+            voiceEngine = _voiceEngine.value,
+            voiceName = _geminiVoice.value
         )
     }
 

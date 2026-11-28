@@ -9,6 +9,10 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from .config import Settings
+from .local_vectors import LOCAL_VECTOR_MODEL, encode_texts
+
+
+_MATRIX_CACHE: dict[tuple[str, str], tuple[int, list[int], np.ndarray]] = {}
 
 
 _STOPWORDS = {
@@ -145,10 +149,9 @@ def _generate_with_fallback(client: Any, primary_model: str, contents: Any, conf
     raise RuntimeError("No Gemini models configured")
 
 
-def _translate_to_telugu_terms(question: str, settings: Settings) -> list[str]:
-    """If query has little/no Telugu script and Gemini is enabled, derive Telugu keywords."""
-    tel_count = len(re.findall(r"[\u0c00-\u0c7f]", question))
-    if tel_count >= 2 or not settings.has_gemini_key:
+def _expand_query_terms(question: str, settings: Settings) -> list[str]:
+    """Use Gemini flash to expand Telugu/English questions into key Telugu spiritual search terms."""
+    if not settings.has_gemini_key:
         return []
     try:
         from google import genai
@@ -157,8 +160,8 @@ def _translate_to_telugu_terms(question: str, settings: Settings) -> list[str]:
             client,
             settings.gemini_model,
             (
-                "Convert this spiritual/devotional question into 4 to 6 key Telugu search words "
-                "(comma-separated, Telugu script only, no explanation):\n"
+                "For this spiritual/devotional question about Thraitha Siddhantham Telugu books, "
+                "give 5 to 7 relevant Telugu keywords or synonyms (comma-separated, Telugu script only, no explanation):\n"
                 f"Question: {question}"
             ),
         )
@@ -241,48 +244,81 @@ def _fts_search(conn: sqlite3.Connection, terms: list[str], limit: int = 80) -> 
     return candidates
 
 
+def _load_cached_matrix(
+    conn: sqlite3.Connection, db_key: str, model_name: str
+) -> tuple[list[int], np.ndarray] | None:
+    cnt_row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM chunk_embeddings WHERE model = ?",
+        (model_name,),
+    ).fetchone()
+    cnt = int(cnt_row["cnt"]) if cnt_row else 0
+    if cnt == 0:
+        return None
+
+    cache_key = (db_key, model_name)
+    cached = _MATRIX_CACHE.get(cache_key)
+    if cached is not None and cached[0] == cnt:
+        return cached[1], cached[2]
+
+    rows = conn.execute(
+        "SELECT chunk_id, vector FROM chunk_embeddings WHERE model = ? ORDER BY chunk_id",
+        (model_name,),
+    ).fetchall()
+    if not rows:
+        return None
+    chunk_ids = [int(r["chunk_id"]) for r in rows]
+    matrix = np.vstack([np.frombuffer(r["vector"], dtype=np.float32) for r in rows])
+    _MATRIX_CACHE[cache_key] = (cnt, chunk_ids, matrix)
+    return chunk_ids, matrix
+
+
 def _vector_rerank_or_search(
     conn: sqlite3.Connection,
-    question: str,
+    expanded_query: str,
     settings: Settings,
     fts_candidates: list[RetrievedChunk],
-    limit: int = 30,
+    limit: int = 40,
 ) -> list[RetrievedChunk]:
-    """Boost or retrieve chunks using Gemini embeddings if chunk_embeddings are populated."""
-    if not settings.has_gemini_key:
-        return fts_candidates
+    """Boost or retrieve chunks using Gemini embeddings if populated, else local Telugu subword vectors."""
+    db_key = str(settings.db_path)
 
-    emb_count_row = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM chunk_embeddings WHERE model = ?",
-        (settings.embedding_model,),
-    ).fetchone()
-    if not emb_count_row or int(emb_count_row["cnt"]) == 0:
+    q_vec: np.ndarray | None = None
+    loaded: tuple[list[int], np.ndarray] | None = None
+
+    # Prefer Gemini semantic embeddings if fully indexed (>80% of chunks)
+    total_chunks_row = conn.execute("SELECT COUNT(*) AS cnt FROM chunks").fetchone()
+    total_chunks = int(total_chunks_row["cnt"]) if total_chunks_row else 0
+    if settings.has_gemini_key:
+        gem_loaded = _load_cached_matrix(conn, db_key, settings.embedding_model)
+        if gem_loaded and len(gem_loaded[0]) >= max(1, int(total_chunks * 0.8)):
+            try:
+                from google import genai
+                from google.genai import types
+                client = genai.Client(api_key=settings.gemini_api_key)
+                q_resp = client.models.embed_content(
+                    model=settings.embedding_model,
+                    contents=expanded_query,
+                    config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY"),
+                )
+                vec = np.asarray(q_resp.embeddings[0].values, dtype=np.float32)
+                norm = np.linalg.norm(vec)
+                q_vec = (vec / norm) if norm > 0 else vec
+                loaded = gem_loaded
+            except Exception:
+                loaded = None
+
+    # Fast local subword vector search (works across all 25,551 chunks with zero API quota limits)
+    if loaded is None:
+        local_loaded = _load_cached_matrix(conn, db_key, LOCAL_VECTOR_MODEL)
+        if local_loaded is not None:
+            q_vec = encode_texts([expanded_query])[0]
+            loaded = local_loaded
+
+    if loaded is None or q_vec is None:
         return fts_candidates
 
     try:
-        from google import genai
-        from google.genai import types
-
-        client = genai.Client(api_key=settings.gemini_api_key)
-        q_resp = client.models.embed_content(
-            model=settings.embedding_model,
-            contents=question,
-            config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY"),
-        )
-        q_vec = np.asarray(q_resp.embeddings[0].values, dtype=np.float32)
-        q_norm = np.linalg.norm(q_vec)
-        if q_norm > 0:
-            q_vec = q_vec / q_norm
-
-        rows = conn.execute(
-            "SELECT chunk_id, vector FROM chunk_embeddings WHERE model = ?",
-            (settings.embedding_model,),
-        ).fetchall()
-        if not rows:
-            return fts_candidates
-
-        chunk_ids = [int(r["chunk_id"]) for r in rows]
-        matrix = np.vstack([np.frombuffer(r["vector"], dtype=np.float32) for r in rows])
+        chunk_ids, matrix = loaded
         sims = matrix @ q_vec
         top_idx = np.argsort(sims)[::-1][:limit]
 
@@ -290,7 +326,7 @@ def _vector_rerank_or_search(
         merged: dict[int, RetrievedChunk] = dict(fts_map)
         for idx in top_idx:
             cid = chunk_ids[int(idx)]
-            sim_score = float(sims[int(idx)]) * 5.0
+            sim_score = max(0.0, float(sims[int(idx)])) * 6.0
             if cid in merged:
                 prev = merged[cid]
                 merged[cid] = RetrievedChunk(**{**prev.__dict__, "score": prev.score + sim_score})
@@ -330,13 +366,14 @@ def retrieve_diverse_chunks(
     top_k: int = 12,
     max_per_book: int = 2,
 ) -> list[RetrievedChunk]:
-    """Retrieve relevant passages spread across multiple books so cross-book references appear."""
+    """Retrieve relevant passages spread across multiple books using FTS5 + semantic vectors."""
     terms = _clean_terms(question)
-    extra_tel = _translate_to_telugu_terms(question, settings)
+    extra_tel = _expand_query_terms(question, settings)
     all_terms = list(dict.fromkeys(terms + extra_tel))
+    expanded_query = f"{question} {' '.join(extra_tel)}".strip()
 
     fts_hits = _fts_search(conn, all_terms, limit=90)
-    ranked = _vector_rerank_or_search(conn, question, settings, fts_hits, limit=40)
+    ranked = _vector_rerank_or_search(conn, expanded_query, settings, fts_hits, limit=45)
 
     selected: list[RetrievedChunk] = []
     per_book: dict[int, int] = {}

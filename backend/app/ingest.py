@@ -8,6 +8,7 @@ import numpy as np
 
 from .config import get_settings
 from .db import get_conn, init_db, upsert_book_with_chunks
+from .local_vectors import build_local_embeddings
 from .text_processing import parse_book_meta, split_into_chunks
 
 
@@ -41,11 +42,15 @@ def ingest_directory(source_dir: Path, db_path: Path, limit: int | None = None) 
             if total_books % 20 == 0 or total_books == len(txt_files):
                 print(f"Indexed {total_books}/{len(txt_files)} books ({total_chunks} chunks)...")
         conn.commit()
+        local_cnt = build_local_embeddings(conn)
+        if local_cnt:
+            print(f"Built local Telugu semantic vectors for {local_cnt} chunks.")
     return total_books, total_chunks
 
 
-def build_embeddings(db_path: Path, api_key: str, model: str, batch_size: int = 50, max_chunks: int | None = None) -> int:
-    """Incrementally compute and store normalized float32 Gemini embeddings for unindexed chunks."""
+def build_embeddings(db_path: Path, api_key: str, model: str, batch_size: int = 12, max_chunks: int | None = None) -> int:
+    """Incrementally compute and store normalized float32 Gemini embeddings with 429 rate-limit backoff."""
+    import re
     from google import genai
     from google.genai import types
 
@@ -72,11 +77,24 @@ def build_embeddings(db_path: Path, api_key: str, model: str, batch_size: int = 
         for i in range(0, len(rows), batch_size):
             batch = rows[i : i + batch_size]
             texts = [f"{r['title_te']} | {r['heading']}\n{r['content']}" for r in batch]
-            resp = client.models.embed_content(
-                model=model,
-                contents=texts,
-                config=types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
-            )
+            resp = None
+            for attempt in range(4):
+                try:
+                    resp = client.models.embed_content(
+                        model=model,
+                        contents=texts,
+                        config=types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
+                    )
+                    break
+                except Exception as exc:
+                    msg = str(exc)
+                    if ("429" in msg or "RESOURCE_EXHAUSTED" in msg) and attempt < 3:
+                        delay_m = re.search(r"retry in (\d+(?:\.\d+)?)s", msg, re.IGNORECASE)
+                        wait_s = float(delay_m.group(1)) + 2.0 if delay_m else 35.0
+                        print(f"Rate limited (429); sleeping {wait_s:.0f}s before retry...")
+                        time.sleep(wait_s)
+                        continue
+                    raise
             for r, emb in zip(batch, resp.embeddings):
                 vec = np.asarray(emb.values, dtype=np.float32)
                 norm = np.linalg.norm(vec)
@@ -89,7 +107,7 @@ def build_embeddings(db_path: Path, api_key: str, model: str, batch_size: int = 
                 embedded += 1
             conn.commit()
             print(f"Embedded {embedded}/{len(rows)} chunks...")
-            time.sleep(0.2)
+            time.sleep(1.0)
 
     return embedded
 

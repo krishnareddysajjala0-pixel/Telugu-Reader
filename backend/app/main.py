@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .config import get_settings
 from .db import get_conn, init_db, upsert_book_with_chunks
 from .ingest import ingest_directory
+from .local_vectors import build_local_embeddings
 from .rag import AskResponse, answer_question
 from .text_processing import extract_pdf_to_text, parse_book_meta, split_into_chunks
 from .tts import synthesize_telugu_speech, transcribe_telugu_audio
@@ -238,6 +239,7 @@ async def upload_book(file: UploadFile = File(...)) -> dict[str, Any]:
             total_chars=len(text),
         )
         conn.commit()
+        build_local_embeddings(conn)
 
     return {
         "status": "indexed",

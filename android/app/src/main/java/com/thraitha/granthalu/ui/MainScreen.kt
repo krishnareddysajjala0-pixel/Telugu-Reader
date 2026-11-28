@@ -97,6 +97,8 @@ fun MainScreen(
     val banner by vm.bannerMessage.collectAsState()
     val playback by vm.playbackState.collectAsState()
     val baseUrl by vm.baseUrl.collectAsState()
+    val voiceEngine by vm.voiceEngine.collectAsState()
+    val geminiVoice by vm.geminiVoice.collectAsState()
 
     var showSettings by remember { mutableStateOf(false) }
 
@@ -213,9 +215,11 @@ fun MainScreen(
     if (showSettings) {
         ServerSettingsDialog(
             currentUrl = baseUrl,
+            currentVoiceEngine = voiceEngine,
+            currentGeminiVoice = geminiVoice,
             onDismiss = { showSettings = false },
-            onSave = {
-                vm.saveBaseUrl(it)
+            onSave = { url, engine, voice ->
+                vm.saveSettings(url, engine, voice)
                 showSettings = false
             }
         )
@@ -874,30 +878,64 @@ private fun TocDialog(
 @Composable
 private fun ServerSettingsDialog(
     currentUrl: String,
+    currentVoiceEngine: String,
+    currentGeminiVoice: String,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit
+    onSave: (String, String, String) -> Unit
 ) {
-    var draft by remember { mutableStateOf(currentUrl) }
+    var draftUrl by remember { mutableStateOf(currentUrl) }
+    var draftEngine by remember { mutableStateOf(currentVoiceEngine) }
+    var draftVoice by remember { mutableStateOf(currentGeminiVoice) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("బ్యాకెండ్ సర్వర్ చిరునామా") },
+        title = { Text("యాప్ & వాయిస్ సెట్టింగ్‌లు") },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Android Emulator కోసం: http://10.0.2.2:8000\nమీ ఫోన్‌లో Wi-Fi ద్వారా టెస్ట్ చేయడానికి: మీ PC IP (ఉదా: http://192.168.1.5:8000)",
+                    "Android Emulator: http://10.0.2.2:8000\nఅసలు ఫోన్ (Wi-Fi): http://<PC_IP>:8000",
                     style = MaterialTheme.typography.bodySmall
                 )
-                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
+                    value = draftUrl,
+                    onValueChange = { draftUrl = it },
                     singleLine = true,
                     label = { Text("Server URL") }
                 )
+
+                Text("తెలుగు వాయిస్ ఇంజిన్:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = draftEngine == "server",
+                        onClick = { draftEngine = "server" },
+                        label = { Text("Gemini AI వాయిస్") }
+                    )
+                    FilterChip(
+                        selected = draftEngine == "device",
+                        onClick = { draftEngine = "device" },
+                        label = { Text("ఫోన్ TTS") }
+                    )
+                }
+
+                if (draftEngine == "server") {
+                    Text("స్వరం (Voice):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("Kore", "Aoede", "Puck", "Charon", "Zephyr").forEach { v ->
+                            FilterChip(
+                                selected = draftVoice == v,
+                                onClick = { draftVoice = v },
+                                label = { Text(v) }
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(draft) }) { Text("సేవ్ చేయి") }
+            Button(onClick = { onSave(draftUrl, draftEngine, draftVoice) }) { Text("సేవ్ చేయి") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("రద్దు") }

@@ -50,6 +50,7 @@ class BackendTestCase(unittest.TestCase):
         data = r.json()
         self.assertEqual(data["books_count"], 2)
         self.assertGreaterEqual(data["chunks_count"], 2)
+        self.assertGreaterEqual(data["embeddings_count"], 2)
 
         books = self.client.get("/api/books").json()["books"]
         self.assertEqual(len(books), 2)

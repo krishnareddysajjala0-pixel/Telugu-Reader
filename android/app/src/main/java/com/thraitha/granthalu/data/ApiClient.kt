@@ -180,4 +180,28 @@ class ApiClient(baseUrl: String = "http://10.0.2.2:8000") {
             return j.getInt("book_id") to j.getString("title_te")
         }
     }
+
+    fun synthesizeSpeech(text: String, voiceName: String = "Kore"): Pair<ByteArray, String> {
+        val payload = JSONObject()
+            .put("text", text)
+            .put("voice_name", voiceName)
+            .toString()
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/tts")
+            .post(payload)
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            val bytes = resp.body?.bytes() ?: ByteArray(0)
+            if (!resp.isSuccessful) {
+                val msg = String(bytes, Charsets.UTF_8)
+                throw IOException("HTTP ${resp.code}: ${extractError(msg)}")
+            }
+            val ctype = resp.header("Content-Type").orEmpty().lowercase()
+            val ext = if ("mpeg" in ctype || "mp3" in ctype) "mp3" else "wav"
+            return bytes to ext
+        }
+    }
 }
