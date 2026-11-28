@@ -35,11 +35,10 @@
 
 ---
 
-## 3. Android యాప్ (`android/`) రన్ చేయడం
+## 3. Standalone Android యాప్ (`android/`) రన్ చేయడం (PC సర్వర్ అవసరం లేదు!)
 
-1. **Android Studio** లో `C:\Users\KRISH\.gemini\antigravity\scratch\thraitha-ai-app\android` ఫోల్డర్‌ను ఓపెన్ చేయండి.
-2. **Emulator** లో టెస్ట్ చేస్తే యాప్ డిఫాల్ట్‌గా `http://10.0.2.2:8000` ద్వారా మీ PC లోని సర్వర్‌కు కనెక్ట్ అవుతుంది.
-3. **అసలు Android ఫోన్** లో Wi-Fi ద్వారా టెస్ట్ చేస్తే:
-   - PC లో `ipconfig` తో మీ IPv4 చిరునామా చూడండి (ఉదా: `192.168.1.15`).
-   - యాప్‌లోని పై-కుడి **Settings (⚙)** ఐకాన్ నొక్కి `http://192.168.1.15:8000` ఇచ్చి సేవ్ చేయండి.
-   - తెలుగు వాయిస్ (STT/TTS) సరిగ్గా పనిచేయడానికి ఫోన్ Settings లో **Speech Recognition and Synthesis from Google** (`te-IN`) అందుబాటులో ఉండేలా చూసుకోండి.
+1. **99 గ్రంథాలు యాప్ లోపలే (`android/app/src/main/assets/granthalu.db.gz`, ~10 MB) ఉన్నాయి.** పుస్తకాలు చదవడం, శోధించడం, ఫోన్ TTS తో వినడం ఆఫ్‌లైన్‌లోనూ పనిచేస్తాయి.
+2. AI సమాధానాలు & Gemini Neural వాయిస్ కోసం:
+   - యాప్ ఇన్‌స్టాల్ చేసిన తర్వాత పై-కుడి **⚙ సెట్టింగ్‌లు** ఓపెన్ చేసి మీ **Gemini API Key** ఇవ్వండి.
+   - **API Key భద్రత (Android App Restriction):** Google Cloud Console -> APIs & Services -> Credentials -> మీ API Key -> **Application restrictions -> Android apps** ఎంచుకుని యాప్ సెట్టింగ్స్‌లో కనిపించే Package (`com.thraitha.granthalu`) మరియు `SHA-1` ను జతచేయండి (`X-Android-Package` మరియు `X-Android-Cert` హెడర్లను యాప్ స్వయంచాలకంగా పంపుతుంది).
+3. Android Studio లో `C:\Users\KRISH\.gemini\antigravity\scratch\thraitha-ai-app\android` ఓపెన్ చేసి బిల్డ్ చేయవచ్చు (లేదా ఇష్టమైతే సెట్టింగ్స్‌లో **Custom Server** మోడ్ ఎంచుకుని PC/Cloud సర్వర్‌కు కనెక్ట్ చేయవచ్చు).

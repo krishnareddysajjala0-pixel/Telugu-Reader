@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -74,7 +75,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,6 +100,8 @@ fun MainScreen(
     val health by vm.health.collectAsState()
     val banner by vm.bannerMessage.collectAsState()
     val playback by vm.playbackState.collectAsState()
+    val runMode by vm.runMode.collectAsState()
+    val apiKey by vm.geminiApiKey.collectAsState()
     val baseUrl by vm.baseUrl.collectAsState()
     val voiceEngine by vm.voiceEngine.collectAsState()
     val geminiVoice by vm.geminiVoice.collectAsState()
@@ -113,9 +119,10 @@ fun MainScreen(
                             fontWeight = FontWeight.Bold
                         )
                         val subtitle = health?.let {
-                            "${it.booksCount} గ్రంథాలు • " +
-                                if (it.geminiConfigured) "Gemini AI సిద్ధం" else "కీవర్డ్ సెర్చ్ మోడ్"
-                        } ?: "సర్వర్ కనెక్షన్ తనిఖీ..."
+                            val modeLabel = if (runMode == "standalone") "ఫోన్ Standalone" else "సర్వర్"
+                            "${it.booksCount} గ్రంథాలు ($modeLabel) • " +
+                                if (it.geminiConfigured) "Gemini AI సిద్ధం" else "ఆఫ్‌లైన్ శోధన"
+                        } ?: "గ్రంథాలయం లోడ్ అవుతోంది..."
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
@@ -214,12 +221,16 @@ fun MainScreen(
 
     if (showSettings) {
         ServerSettingsDialog(
+            currentRunMode = runMode,
+            currentApiKey = apiKey,
             currentUrl = baseUrl,
             currentVoiceEngine = voiceEngine,
             currentGeminiVoice = geminiVoice,
+            appPackageName = vm.appPackageName,
+            appSha1 = vm.appSha1Display,
             onDismiss = { showSettings = false },
-            onSave = { url, engine, voice ->
-                vm.saveSettings(url, engine, voice)
+            onSave = { mode, key, url, engine, voice ->
+                vm.saveSettings(mode, key, url, engine, voice)
                 showSettings = false
             }
         )
@@ -877,31 +888,90 @@ private fun TocDialog(
 
 @Composable
 private fun ServerSettingsDialog(
+    currentRunMode: String,
+    currentApiKey: String,
     currentUrl: String,
     currentVoiceEngine: String,
     currentGeminiVoice: String,
+    appPackageName: String,
+    appSha1: String,
     onDismiss: () -> Unit,
-    onSave: (String, String, String) -> Unit
+    onSave: (String, String, String, String, String) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var draftMode by remember { mutableStateOf(currentRunMode) }
+    var draftKey by remember { mutableStateOf(currentApiKey) }
     var draftUrl by remember { mutableStateOf(currentUrl) }
     var draftEngine by remember { mutableStateOf(currentVoiceEngine) }
     var draftVoice by remember { mutableStateOf(currentGeminiVoice) }
+    var shaCopied by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("యాప్ & వాయిస్ సెట్టింగ్‌లు") },
+        title = { Text("యాప్, భద్రత & వాయిస్ సెట్టింగ్‌లు") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Android Emulator: http://10.0.2.2:8000\nఅసలు ఫోన్ (Wi-Fi): http://<PC_IP>:8000",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                OutlinedTextField(
-                    value = draftUrl,
-                    onValueChange = { draftUrl = it },
-                    singleLine = true,
-                    label = { Text("Server URL") }
-                )
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("యాప్ విధానం (Mode):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = draftMode == "standalone",
+                        onClick = { draftMode = "standalone" },
+                        label = { Text("Standalone (ఫోన్)") }
+                    )
+                    FilterChip(
+                        selected = draftMode == "server",
+                        onClick = { draftMode = "server" },
+                        label = { Text("Custom Server") }
+                    )
+                }
+
+                if (draftMode == "standalone") {
+                    OutlinedTextField(
+                        value = draftKey,
+                        onValueChange = { draftKey = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("Gemini API Key") },
+                        placeholder = { Text("AIza... లేదా AQ....") }
+                    )
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "Google Cloud Android App Restriction:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text("Package: $appPackageName", style = MaterialTheme.typography.bodySmall)
+                            Text("SHA-1: $appSha1", style = MaterialTheme.typography.bodySmall)
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(appSha1))
+                                    shaCopied = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) {
+                                Text(if (shaCopied) "SHA-1 కాపీ అయింది ✓" else "SHA-1 కాపీ చేయి")
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        "Android Emulator: http://10.0.2.2:8000\nPC Wi-Fi IP: http://<PC_IP>:8000",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = draftUrl,
+                        onValueChange = { draftUrl = it },
+                        singleLine = true,
+                        label = { Text("Server URL") }
+                    )
+                }
 
                 Text("తెలుగు వాయిస్ ఇంజిన్:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -935,7 +1005,9 @@ private fun ServerSettingsDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(draftUrl, draftEngine, draftVoice) }) { Text("సేవ్ చేయి") }
+            Button(onClick = { onSave(draftMode, draftKey, draftUrl, draftEngine, draftVoice) }) {
+                Text("సేవ్ చేయి")
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("రద్దు") }

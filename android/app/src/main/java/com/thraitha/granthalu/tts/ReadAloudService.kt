@@ -20,6 +20,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.thraitha.granthalu.MainActivity
 import com.thraitha.granthalu.data.ApiClient
+import com.thraitha.granthalu.data.GeminiDirectClient
+import com.thraitha.granthalu.data.LocalLibraryDb
 import com.thraitha.granthalu.model.BookChunk
 import com.thraitha.granthalu.model.PlaybackState
 import kotlinx.coroutines.CoroutineScope
@@ -55,11 +57,16 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
     private var mediaPlayer: MediaPlayer? = null
     private val audioFileCache = linkedMapOf<String, Deferred<File>>()
 
-    private var apiClient = ApiClient()
+    private val apiClient = ApiClient()
+    private lateinit var localDb: LocalLibraryDb
+    private lateinit var geminiDirect: GeminiDirectClient
+
     private val loadedChunks = mutableMapOf<Int, BookChunk>()
     private var fetchJob: Job? = null
     private var playJob: Job? = null
 
+    private var runMode: String = "standalone"
+    private var apiKey: String = ""
     private var voiceEngine: String = "server"
     private var voiceName: String = "Kore"
     private var isBookMode = false
@@ -75,6 +82,8 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
+        localDb = LocalLibraryDb(applicationContext)
+        geminiDirect = GeminiDirectClient(applicationContext)
         createNotificationChannel()
         tts = TextToSpeech(this, this)
     }
@@ -108,12 +117,13 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
 
         when (action) {
             ACTION_SPEAK_REPLY -> {
-                val baseUrl = intent.getStringExtra(EXTRA_BASE_URL) ?: apiClient.baseUrl
-                val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
-                val title = intent.getStringExtra(EXTRA_TITLE) ?: "AI సమాధానం"
+                runMode = intent.getStringExtra(EXTRA_RUN_MODE) ?: runMode
+                apiKey = intent.getStringExtra(EXTRA_API_KEY) ?: apiKey
+                apiClient.baseUrl = intent.getStringExtra(EXTRA_BASE_URL) ?: apiClient.baseUrl
                 voiceEngine = intent.getStringExtra(EXTRA_VOICE_ENGINE) ?: voiceEngine
                 voiceName = intent.getStringExtra(EXTRA_VOICE_NAME) ?: voiceName
-                apiClient.baseUrl = baseUrl
+                val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
+                val title = intent.getStringExtra(EXTRA_TITLE) ?: "AI సమాధానం"
 
                 ensureForeground(title)
                 stopActiveOutputOnly()
@@ -142,7 +152,9 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
             }
 
             ACTION_PLAY_BOOK -> {
-                val baseUrl = intent.getStringExtra(EXTRA_BASE_URL) ?: "http://10.0.2.2:8000"
+                runMode = intent.getStringExtra(EXTRA_RUN_MODE) ?: runMode
+                apiKey = intent.getStringExtra(EXTRA_API_KEY) ?: apiKey
+                apiClient.baseUrl = intent.getStringExtra(EXTRA_BASE_URL) ?: "http://10.0.2.2:8000"
                 val bookId = intent.getIntExtra(EXTRA_BOOK_ID, -1)
                 val bookTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
                 val startChunk = intent.getIntExtra(EXTRA_START_CHUNK, 0)
@@ -152,7 +164,6 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
                 voiceName = intent.getStringExtra(EXTRA_VOICE_NAME) ?: voiceName
                 if (bookId <= 0) return START_NOT_STICKY
 
-                apiClient.baseUrl = baseUrl
                 speechRate = rate
                 ensureForeground(bookTitle)
                 stopActiveOutputOnly()
@@ -268,6 +279,14 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun fetchChunksForPlayback(bookId: Int, offset: Int, limit: Int): Pair<Int, List<BookChunk>> {
+        return if (runMode == "standalone") {
+            localDb.fetchBookChunks(bookId, offset, limit)
+        } else {
+            apiClient.fetchBookChunks(bookId, offset, limit)
+        }
+    }
+
     private fun loadAndSpeakChunk(sid: Long, chunkIndex: Int) {
         val bid = activeBookId ?: return
         val cached = loadedChunks[chunkIndex]
@@ -287,7 +306,7 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
         fetchJob?.cancel()
         fetchJob = serviceScope.launch {
             try {
-                val (total, chunks) = apiClient.fetchBookChunks(bid, offset = chunkIndex, limit = 20)
+                val (total, chunks) = fetchChunksForPlayback(bid, offset = chunkIndex, limit = 20)
                 if (sid != sessionId) return@launch
                 activeTotalChunks = total
                 chunks.forEach { loadedChunks[it.chunkIndex] = it }
@@ -319,19 +338,28 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
         if (loadedChunks.containsKey(currentIdx + 3) || currentIdx + 3 >= activeTotalChunks) return
         serviceScope.launch {
             runCatching {
-                val (total, chunks) = apiClient.fetchBookChunks(bookId, offset = currentIdx + 1, limit = 20)
+                val (total, chunks) = fetchChunksForPlayback(bookId, offset = currentIdx + 1, limit = 20)
                 activeTotalChunks = total
                 chunks.forEach { loadedChunks[it.chunkIndex] = it }
             }
         }
     }
 
+    private fun canUseNeuralAudio(): Boolean {
+        if (voiceEngine != "server") return false
+        return if (runMode == "standalone") apiKey.isNotBlank() else true
+    }
+
     private fun getOrFetchAudioFile(sentence: String): Deferred<File> {
-        val key = "$voiceName::$sentence"
+        val key = "$runMode::$voiceName::$sentence"
         synchronized(audioFileCache) {
             audioFileCache[key]?.let { return it }
             val deferred = serviceScope.async {
-                val (bytes, ext) = apiClient.synthesizeSpeech(sentence, voiceName)
+                val (bytes, ext) = if (runMode == "standalone") {
+                    geminiDirect.synthesizeTeluguSpeech(sentence, voiceName, apiKey)
+                } else {
+                    apiClient.synthesizeSpeech(sentence, voiceName)
+                }
                 val outFile = File(cacheDir, "tts_${key.hashCode()}_${System.nanoTime()}.$ext")
                 outFile.writeBytes(bytes)
                 outFile
@@ -359,14 +387,13 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
         }
 
         val sentence = sentenceQueue[sentenceCursor]
-        if (voiceEngine == "server") {
+        if (canUseNeuralAudio()) {
             playJob?.cancel()
             playJob = serviceScope.launch {
                 try {
                     val audioFile = getOrFetchAudioFile(sentence).await()
                     if (sid != sessionId || !PlaybackBus.state.value.isPlaying) return@launch
 
-                    // Prefetch next sentence immediately for smooth narration
                     if (sentenceCursor + 1 < sentenceQueue.size) {
                         getOrFetchAudioFile(sentenceQueue[sentenceCursor + 1])
                     }
@@ -401,7 +428,6 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
                         mp.start()
                     }
                 } catch (_: Exception) {
-                    // Fall back automatically to device TTS if server TTS is unreachable
                     if (sid == sessionId && PlaybackBus.state.value.isPlaying) {
                         speakViaDeviceTts(sentence)
                     }
@@ -471,7 +497,7 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
     private fun splitIntoSentences(raw: String): List<String> {
         val clean = raw.replace(Regex("[*#_`]+"), " ").trim()
         if (clean.isEmpty()) return emptyList()
-        val maxLen = if (voiceEngine == "server") 550 else 1000
+        val maxLen = if (canUseNeuralAudio()) 550 else 1000
         val parts = clean.split(Regex("(?<=[.?!।\\n])\\s+"))
         val out = mutableListOf<String>()
         for (p in parts) {
@@ -574,6 +600,8 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
 
         const val EXTRA_TEXT = "extra_text"
         const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_RUN_MODE = "extra_run_mode"
+        const val EXTRA_API_KEY = "extra_api_key"
         const val EXTRA_BASE_URL = "extra_base_url"
         const val EXTRA_BOOK_ID = "extra_book_id"
         const val EXTRA_START_CHUNK = "extra_start_chunk"
@@ -584,6 +612,8 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
 
         fun speakReply(
             context: Context,
+            runMode: String,
+            apiKey: String,
             baseUrl: String,
             text: String,
             title: String = "AI సమాధానం",
@@ -592,6 +622,8 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
         ) {
             val i = Intent(context, ReadAloudService::class.java).apply {
                 action = ACTION_SPEAK_REPLY
+                putExtra(EXTRA_RUN_MODE, runMode)
+                putExtra(EXTRA_API_KEY, apiKey)
                 putExtra(EXTRA_BASE_URL, baseUrl)
                 putExtra(EXTRA_TEXT, text)
                 putExtra(EXTRA_TITLE, title)
@@ -603,6 +635,8 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
 
         fun playBook(
             context: Context,
+            runMode: String,
+            apiKey: String,
             baseUrl: String,
             bookId: Int,
             bookTitle: String,
@@ -614,6 +648,8 @@ class ReadAloudService : Service(), TextToSpeech.OnInitListener {
         ) {
             val i = Intent(context, ReadAloudService::class.java).apply {
                 action = ACTION_PLAY_BOOK
+                putExtra(EXTRA_RUN_MODE, runMode)
+                putExtra(EXTRA_API_KEY, apiKey)
                 putExtra(EXTRA_BASE_URL, baseUrl)
                 putExtra(EXTRA_BOOK_ID, bookId)
                 putExtra(EXTRA_TITLE, bookTitle)

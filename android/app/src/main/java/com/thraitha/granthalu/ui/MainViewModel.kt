@@ -7,6 +7,11 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.thraitha.granthalu.data.ApiClient
+import com.thraitha.granthalu.data.AppSignatureHelper
+import com.thraitha.granthalu.data.DocumentImporter
+import com.thraitha.granthalu.data.GeminiDirectClient
+import com.thraitha.granthalu.data.LocalLibraryDb
+import com.thraitha.granthalu.model.AskResult
 import com.thraitha.granthalu.model.BookChunk
 import com.thraitha.granthalu.model.BookReference
 import com.thraitha.granthalu.model.BookSummary
@@ -33,10 +38,24 @@ enum class AppTab {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("thraitha_prefs", Context.MODE_PRIVATE)
+    private val initialRunMode = prefs.getString("run_mode", "standalone") ?: "standalone"
+    private val initialApiKey = prefs.getString("gemini_api_key", "") ?: ""
     private val initialUrl = prefs.getString("base_url", "http://10.0.2.2:8000") ?: "http://10.0.2.2:8000"
     private val initialVoiceEngine = prefs.getString("voice_engine", "server") ?: "server"
     private val initialGeminiVoice = prefs.getString("gemini_voice", "Kore") ?: "Kore"
+
     private val api = ApiClient(initialUrl)
+    private val localDb = LocalLibraryDb(application)
+    private val geminiDirect = GeminiDirectClient(application)
+
+    val appPackageName: String = application.packageName
+    val appSha1Display: String = AppSignatureHelper.getSha1Display(application)
+
+    private val _runMode = MutableStateFlow(initialRunMode)
+    val runMode: StateFlow<String> = _runMode.asStateFlow()
+
+    private val _geminiApiKey = MutableStateFlow(initialApiKey)
+    val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
 
     private val _baseUrl = MutableStateFlow(initialUrl)
     val baseUrl: StateFlow<String> = _baseUrl.asStateFlow()
@@ -144,17 +163,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _readerFontSp.value = (_readerFontSp.value + delta).coerceIn(14, 28)
     }
 
-    fun saveSettings(newUrl: String, newVoiceEngine: String, newGeminiVoice: String) {
-        val cleaned = newUrl.trim().trimEnd('/')
-        if (cleaned.isNotBlank()) {
-            prefs.edit().putString("base_url", cleaned).apply()
-            _baseUrl.value = cleaned
-            api.baseUrl = cleaned
-        }
+    fun saveSettings(
+        newRunMode: String,
+        newApiKey: String,
+        newUrl: String,
+        newVoiceEngine: String,
+        newGeminiVoice: String
+    ) {
+        val cleanedKey = newApiKey.trim()
+        val cleanedUrl = newUrl.trim().trimEnd('/')
         prefs.edit()
+            .putString("run_mode", newRunMode)
+            .putString("gemini_api_key", cleanedKey)
+            .putString("base_url", cleanedUrl.ifBlank { _baseUrl.value })
             .putString("voice_engine", newVoiceEngine)
             .putString("gemini_voice", newGeminiVoice)
             .apply()
+
+        _runMode.value = newRunMode
+        _geminiApiKey.value = cleanedKey
+        if (cleanedUrl.isNotBlank()) {
+            _baseUrl.value = cleanedUrl
+            api.baseUrl = cleanedUrl
+        }
         _voiceEngine.value = newVoiceEngine
         _geminiVoice.value = newGeminiVoice
         refreshAll()
@@ -164,13 +195,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val (h, list) = withContext(Dispatchers.IO) {
-                    api.fetchHealth() to api.fetchBooks(_libraryQuery.value)
+                    if (_runMode.value == "standalone") {
+                        val hInfo = localDb.getHealth(
+                            geminiConfigured = _geminiApiKey.value.isNotBlank(),
+                            model = "gemini-3.6-flash"
+                        )
+                        hInfo to localDb.fetchBooks(_libraryQuery.value)
+                    } else {
+                        api.fetchHealth() to api.fetchBooks(_libraryQuery.value)
+                    }
                 }
                 _health.value = h
                 _books.value = list
                 _bannerMessage.value = null
             } catch (e: Exception) {
-                _bannerMessage.value = "సర్వర్‌కు కనెక్ట్ కాలేదు (${_baseUrl.value}): ${e.message}"
+                _bannerMessage.value = "లోడ్ చేయడంలో సమస్య: ${e.message}"
             }
         }
     }
@@ -179,7 +218,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _libraryQuery.value = query
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { api.fetchBooks(query) }
+                withContext(Dispatchers.IO) {
+                    if (_runMode.value == "standalone") localDb.fetchBooks(query)
+                    else api.fetchBooks(query)
+                }
             }.onSuccess { list ->
                 _books.value = list
             }.onFailure { e ->
@@ -196,6 +238,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voiceRecognizer.stopListening()
     }
 
+    private fun askStandalone(question: String): AskResult {
+        val readMatch = localDb.detectReadBookIntent(question)
+        if (readMatch != null) {
+            val (bid, title) = readMatch
+            return AskResult(
+                answerTelugu = "సరే, '$title' గ్రంథాన్ని ఇప్పుడే తెరిచి బిగ్గరగా చదువుతున్నాను.",
+                spokenReply = "$title పుస్తకాన్ని చదివి వినిపిస్తున్నాను.",
+                intent = "read_book",
+                readBookId = bid,
+                readBookTitle = title,
+                readStartChunk = 0,
+                references = emptyList(),
+                usedGemini = false
+            )
+        }
+
+        val key = _geminiApiKey.value.trim()
+        val baseTerms = localDb.cleanTerms(question)
+        val extraTerms = if (key.isNotEmpty()) geminiDirect.expandSearchTerms(question, key) else emptyList()
+        val allTerms = (baseTerms + extraTerms).distinct()
+
+        val retrieved = localDb.searchDiverseChunks(allTerms, topK = 12, maxPerBook = 2)
+        if (retrieved.isEmpty()) {
+            return AskResult(
+                answerTelugu = "క్షమించండి, ఈ ప్రశ్నకు సంబంధించిన సమాచారం ప్రస్తుత గ్రంథాలలో కనుగొనబడలేదు. దయచేసి వేరే తెలుగు పదాలతో ప్రయత్నించండి.",
+                spokenReply = "ఈ ప్రశ్నకు సంబంధించిన సమాచారం ప్రస్తుత గ్రంథాలలో దొరకలేదు.",
+                intent = "qa",
+                readBookId = null,
+                readBookTitle = null,
+                readStartChunk = 0,
+                references = emptyList(),
+                usedGemini = false
+            )
+        }
+
+        if (key.isEmpty()) {
+            val refs = retrieved.take(8).map {
+                BookReference(
+                    bookId = it.bookId,
+                    bookNumber = it.bookNumber,
+                    bookTitle = it.bookTitle,
+                    chunkIndex = it.chunkIndex,
+                    heading = it.heading,
+                    pageLabel = it.pageLabel,
+                    excerpt = GeminiDirectClient.makeExcerpt(it.content)
+                )
+            }
+            val names = refs.map { it.bookTitle }.distinct().take(4).joinToString(", ")
+            return AskResult(
+                answerTelugu = "ఈ అంశానికి సంబంధించి ${refs.size} రిఫరెన్సులు ($names మొదలైనవి) ఫోన్‌లోనే దొరికాయి. పూర్తి Gemini AI విశ్లేషణ కోసం పై-కుడి ⚙ సెట్టింగ్‌లలో మీ Gemini API Key ఇవ్వండి.",
+                spokenReply = "ఈ అంశానికి సంబంధించి ${refs.size} పుస్తక రిఫరెన్సులు దొరికాయి. మొదటిది ${refs.first().bookTitle} గ్రంథంలో ఉంది.",
+                intent = "qa",
+                readBookId = null,
+                readBookTitle = null,
+                readStartChunk = 0,
+                references = refs,
+                usedGemini = false
+            )
+        }
+
+        return try {
+            geminiDirect.answerGroundedQuestion(question, retrieved, key)
+        } catch (e: Exception) {
+            val refs = retrieved.take(6).map {
+                BookReference(
+                    bookId = it.bookId,
+                    bookNumber = it.bookNumber,
+                    bookTitle = it.bookTitle,
+                    chunkIndex = it.chunkIndex,
+                    heading = it.heading,
+                    pageLabel = it.pageLabel,
+                    excerpt = GeminiDirectClient.makeExcerpt(it.content)
+                )
+            }
+            AskResult(
+                answerTelugu = "Gemini AI కాల్ విఫలమైంది (${e.message}). కానీ ఈ క్రింది గ్రంథ భాగాలలో సంబంధిత సమాచారం ఉంది:",
+                spokenReply = "AI లో తాత్కాలిక సమస్య వల్ల సరిపోయే పుస్తక రిఫరెన్సులను చూపిస్తున్నాను.",
+                intent = "qa",
+                readBookId = null,
+                readBookTitle = null,
+                readStartChunk = 0,
+                references = refs,
+                usedGemini = false
+            )
+        }
+    }
+
     fun sendQuestion(rawQuestion: String = _questionInput.value) {
         val q = rawQuestion.trim()
         if (q.isEmpty() || _isAsking.value) return
@@ -207,7 +336,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                val res = withContext(Dispatchers.IO) { api.askQuestion(q) }
+                val res = withContext(Dispatchers.IO) {
+                    if (_runMode.value == "standalone") askStandalone(q)
+                    else api.askQuestion(q)
+                }
                 val aiMsg = ChatMessage(
                     id = System.currentTimeMillis() + 1,
                     isUser = false,
@@ -223,6 +355,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else if (_autoSpeak.value && res.spokenReply.isNotBlank()) {
                     ReadAloudService.speakReply(
                         context = getApplication(),
+                        runMode = _runMode.value,
+                        apiKey = _geminiApiKey.value,
                         baseUrl = _baseUrl.value,
                         text = res.spokenReply,
                         voiceEngine = _voiceEngine.value,
@@ -246,6 +380,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (toSpeak.isNotBlank()) {
             ReadAloudService.speakReply(
                 context = getApplication(),
+                runMode = _runMode.value,
+                apiKey = _geminiApiKey.value,
                 baseUrl = _baseUrl.value,
                 text = toSpeak,
                 voiceEngine = _voiceEngine.value,
@@ -270,7 +406,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val book = _books.value.find { it.id == bookId } ?: withContext(Dispatchers.IO) {
-                    api.fetchBooks().find { it.id == bookId }
+                    val list = if (_runMode.value == "standalone") localDb.fetchBooks() else api.fetchBooks()
+                    list.find { it.id == bookId }
                 }
                 if (book == null) {
                     _bannerMessage.value = "పుస్తకం వివరాలు దొరకలేదు."
@@ -281,7 +418,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val startOffset = (targetChunk - 2).coerceAtLeast(0)
                 val (toc, chunkPair) = withContext(Dispatchers.IO) {
-                    api.fetchToc(bookId) to api.fetchBookChunks(bookId, offset = startOffset, limit = 30)
+                    if (_runMode.value == "standalone") {
+                        localDb.fetchToc(bookId) to localDb.fetchBookChunks(bookId, offset = startOffset, limit = 30)
+                    } else {
+                        api.fetchToc(bookId) to api.fetchBookChunks(bookId, offset = startOffset, limit = 30)
+                    }
                 }
                 _readerToc.value = toc
                 _readerChunks.value = chunkPair.second
@@ -289,6 +430,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (autoPlay) {
                     ReadAloudService.playBook(
                         context = getApplication(),
+                        runMode = _runMode.value,
+                        apiKey = _geminiApiKey.value,
                         baseUrl = _baseUrl.value,
                         bookId = book.id,
                         bookTitle = book.titleTe,
@@ -316,7 +459,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isLoadingReader.value = true
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { api.fetchBookChunks(book.id, offset = nextOffset, limit = 30) }
+                withContext(Dispatchers.IO) {
+                    if (_runMode.value == "standalone") {
+                        localDb.fetchBookChunks(book.id, offset = nextOffset, limit = 30)
+                    } else {
+                        api.fetchBookChunks(book.id, offset = nextOffset, limit = 30)
+                    }
+                }
             }.onSuccess { (_, more) ->
                 if (more.isNotEmpty()) {
                     _readerChunks.value = (current + more).distinctBy { it.chunkIndex }
@@ -337,6 +486,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val book = _activeBook.value ?: return
         ReadAloudService.playBook(
             context = getApplication(),
+            runMode = _runMode.value,
+            apiKey = _geminiApiKey.value,
             baseUrl = _baseUrl.value,
             bookId = book.id,
             bookTitle = book.titleTe,
@@ -365,12 +516,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val cr = getApplication<Application>().contentResolver
                 val filename = resolveFileName(uri)
                 val mime = cr.getType(uri) ?: if (filename.endsWith(".pdf", true)) "application/pdf" else "text/plain"
-                val bytes = withContext(Dispatchers.IO) {
-                    cr.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("ఫైల్ చదవలేకపోయాము")
-                }
                 val (bookId, title) = withContext(Dispatchers.IO) {
-                    api.uploadBook(filename, bytes, mime)
+                    if (_runMode.value == "standalone") {
+                        DocumentImporter.importBookToLocalDb(
+                            context = getApplication(),
+                            uri = uri,
+                            filename = filename,
+                            mimeType = mime,
+                            db = localDb,
+                            gemini = geminiDirect,
+                            apiKey = _geminiApiKey.value
+                        )
+                    } else {
+                        val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw IllegalStateException("ఫైల్ చదవలేకపోయాము")
+                        api.uploadBook(filename, bytes, mime)
+                    }
                 }
                 _bannerMessage.value = "'$title' విజయవంతంగా ఇండెక్స్ చేయబడింది!"
                 refreshAll()
