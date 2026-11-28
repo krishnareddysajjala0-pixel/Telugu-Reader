@@ -23,7 +23,12 @@
       sentenceCursor: 0,
       loadedMap: new Map(),
       sessionId: 0,
+      currentAudio: null,
+      audioUrlCache: new Map(),
+      abortCtrl: null,
     },
+    voiceEngine: localStorage.getItem("thraitha_voice_engine") || "server",
+    geminiVoice: localStorage.getItem("thraitha_gemini_voice") || "Kore",
     selectedVoiceUri: localStorage.getItem("thraitha_voice_uri") || "",
   };
 
@@ -373,17 +378,72 @@
     }
   }
 
-  // Voice Input (Web Speech API te-IN)
+  // Voice Input: Web Speech API (te-IN) with MediaRecorder + /api/stt fallback
   let recognition = null;
-  function toggleVoiceInput() {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      showBanner("ఈ బ్రౌజర్‌లో వాయిస్ ఇన్‌పుట్ సపోర్ట్ లేదు. Chrome లేదా Microsoft Edge వాడండి.");
+  let mediaRecorder = null;
+  let mediaStream = null;
+  let recordedChunks = [];
+
+  async function startServerAudioRecording() {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      showBanner("ఈ బ్రౌజర్‌లో మైక్రోఫోన్ రికార్డింగ్ అందుబాటులో లేదు.");
       return;
     }
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordedChunks = [];
+      mediaRecorder = new MediaRecorder(mediaStream);
+      mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+      };
+      mediaRecorder.onstop = async () => {
+        mediaStream?.getTracks().forEach((t) => t.stop());
+        mediaStream = null;
+        state.isListening = false;
+        $("mic-btn").classList.remove("listening");
+        const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+        if (blob.size < 400) return;
 
-    if (state.isListening && recognition) {
-      recognition.stop();
+        showBanner("తెలుగు వాయిస్ గుర్తింపు జరుగుతోంది...");
+        try {
+          const form = new FormData();
+          form.append("audio", blob, "question.webm");
+          const res = await apiJson("/api/stt", { method: "POST", body: form });
+          hideBanner();
+          if (res.text) {
+            $("question-input").value = res.text;
+            askQuestion(res.text);
+          }
+        } catch (err) {
+          showBanner(`వాయిస్ గుర్తింపులో సమస్య: ${err.message}`);
+        }
+      };
+      state.isListening = true;
+      $("mic-btn").classList.add("listening");
+      showBanner("తెలుగులో మాట్లాడి, మళ్ళీ మైక్ బటన్ నొక్కండి...");
+      mediaRecorder.start();
+    } catch (err) {
+      state.isListening = false;
+      $("mic-btn").classList.remove("listening");
+      showBanner(`మైక్రోఫోన్ అనుమతి లేదా సమస్య: ${err.message}`);
+    }
+  }
+
+  function toggleVoiceInput() {
+    if (state.isListening) {
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        mediaRecorder.stop();
+        return;
+      }
+      if (recognition) {
+        recognition.stop();
+        return;
+      }
+    }
+
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      startServerAudioRecording();
       return;
     }
 
@@ -403,7 +463,11 @@
     recognition.onerror = (ev) => {
       state.isListening = false;
       $("mic-btn").classList.remove("listening");
-      showBanner(`తెలుగు వాయిస్ గుర్తింపులో సమస్య: ${ev.error}`);
+      if (["network", "language-not-supported", "service-not-allowed"].includes(ev.error)) {
+        startServerAudioRecording();
+      } else {
+        showBanner(`తెలుగు వాయిస్ గుర్తింపులో సమస్య: ${ev.error}`);
+      }
     };
     recognition.onresult = (ev) => {
       let transcript = "";
@@ -420,10 +484,23 @@
     recognition.start();
   }
 
-  // Web Speech Synthesis (Telugu TTS & Book Read-Aloud)
+  // Telugu TTS & Book Read-Aloud (Gemini Neural Server TTS + Browser SpeechSynthesis fallback)
+  function syncVoiceSettingsVisibility() {
+    const engine = $("voice-engine-select").value;
+    $("gemini-voice-wrap").classList.toggle("hidden", engine !== "server");
+    $("browser-voice-wrap").classList.toggle("hidden", engine === "server");
+    if (engine === "server") {
+      $("tts-note").textContent = "సర్వర్‌లోని సహజమైన AI తెలుగు వాయిస్ (Gemini Neural TTS) ఉపయోగించబడుతుంది — OS వాయిస్ ప్యాక్ అవసరం లేదు.";
+    } else {
+      populateVoices();
+    }
+  }
+
   function populateVoices() {
     if (!("speechSynthesis" in window)) {
-      $("tts-note").textContent = "ఈ బ్రౌజర్‌లో Text-to-Speech సపోర్ట్ లేదు.";
+      if ($("voice-engine-select").value === "browser") {
+        $("tts-note").textContent = "ఈ బ్రౌజర్‌లో Offline Text-to-Speech సపోర్ట్ లేదు.";
+      }
       return;
     }
     const voices = window.speechSynthesis.getVoices();
@@ -437,7 +514,9 @@
       opt.value = "";
       opt.textContent = "బ్రౌజర్ డిఫాల్ట్ వాయిస్";
       select.appendChild(opt);
-      $("tts-note").textContent = "వాయిస్‌లు లోడ్ అవుతున్నాయి లేదా OS లో Telugu TTS ప్యాక్ లేదు.";
+      if ($("voice-engine-select").value === "browser") {
+        $("tts-note").textContent = "వాయిస్‌లు లోడ్ అవుతున్నాయి లేదా OS లో Telugu TTS ప్యాక్ లేదు.";
+      }
       return;
     }
 
@@ -453,9 +532,11 @@
       select.appendChild(opt);
     }
 
-    $("tts-note").textContent = telVoices.length
-      ? `తెలుగు వాయిస్ అందుబాటులో ఉంది (${telVoices[0].name}).`
-      : "ఈ పరికరంలో తెలుగు వాయిస్ ప్యాక్ (te-IN) కనబడలేదు; Chrome/Edge లేదా Windows/Android తెలుగు వాయిస్ ఇన్‌స్టాల్ చేస్తే స్పష్టంగా వినిపిస్తుంది.";
+    if ($("voice-engine-select").value === "browser") {
+      $("tts-note").textContent = telVoices.length
+        ? `తెలుగు వాయిస్ అందుబాటులో ఉంది (${telVoices[0].name}).`
+        : "ఈ పరికరంలో తెలుగు వాయిస్ ప్యాక్ (te-IN) కనబడలేదు. సహజమైన తెలుగు కోసం పైనుండి 'AI తెలుగు వాయిస్ (Gemini Neural)' ఎంచుకోండి.";
+    }
   }
 
   function resolveTtsVoice() {
@@ -471,31 +552,32 @@
   function splitSentences(raw) {
     const clean = (raw || "").replace(/[*#_`]+/g, " ").trim();
     if (!clean) return [];
+    const maxLen = state.voiceEngine === "server" ? 550 : 280;
     const parts = clean.split(/(?<=[.?!।\n])\s+/);
     const out = [];
     for (const p of parts) {
       const s = p.trim();
       if (!s) continue;
-      if (s.length <= 320) {
+      if (s.length <= maxLen) {
         out.push(s);
       } else {
-        for (let i = 0; i < s.length; i += 280) {
-          out.push(s.slice(i, i + 280));
+        for (let i = 0; i < s.length; i += maxLen - 40) {
+          out.push(s.slice(i, i + (maxLen - 40)));
         }
       }
     }
     return out;
   }
 
-  function updateAudioBar() {
+  function updateAudioBar(loadingNote = "") {
     const p = state.playback;
     $("audio-bar").classList.toggle("hidden", !p.isActive);
     if (!p.isActive) return;
 
     $("audio-title").textContent = p.bookTitle || "తెలుగు ఆడియో";
-    $("audio-sub").textContent = p.isBookMode
-      ? `భాగం ${p.chunkIndex + 1} / ${p.totalChunks}`
-      : "AI సమాధానం వినిపిస్తోంది";
+    $("audio-sub").textContent =
+      loadingNote ||
+      (p.isBookMode ? `భాగం ${p.chunkIndex + 1} / ${p.totalChunks}` : "AI సమాధానం వినిపిస్తోంది");
     $("audio-toggle-btn").textContent = p.isPlaying ? "⏸" : "▶";
     $("audio-prev-btn").classList.toggle("hidden", !p.isBookMode);
     $("audio-next-btn").classList.toggle("hidden", !p.isBookMode);
@@ -506,29 +588,78 @@
     });
   }
 
+  function stopCurrentOutputOnly() {
+    if (state.playback.abortCtrl) {
+      state.playback.abortCtrl.abort();
+      state.playback.abortCtrl = null;
+    }
+    if (state.playback.currentAudio) {
+      state.playback.currentAudio.onended = null;
+      state.playback.currentAudio.onerror = null;
+      state.playback.currentAudio.pause();
+      state.playback.currentAudio = null;
+    }
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
   function stopAudio() {
     state.playback.sessionId += 1;
     state.playback.isActive = false;
     state.playback.isPlaying = false;
     state.playback.isBookMode = false;
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
+    stopCurrentOutputOnly();
+    for (const urlPromise of state.playback.audioUrlCache.values()) {
+      Promise.resolve(urlPromise).then((u) => u && URL.revokeObjectURL(u)).catch(() => {});
     }
+    state.playback.audioUrlCache.clear();
     updateAudioBar();
     renderReaderChunks();
   }
 
-  function speakReply(text) {
-    if (!("speechSynthesis" in window)) {
-      showBanner("ఈ బ్రౌజర్‌లో వాయిస్ ప్లేబ్యాక్ (speechSynthesis) అందుబాటులో లేదు.");
-      return;
+  function getServerAudioUrl(text, signal) {
+    const key = `${state.geminiVoice}::${text}`;
+    const cache = state.playback.audioUrlCache;
+    if (cache.has(key)) {
+      return cache.get(key);
     }
+    const promise = fetch(apiUrl("/api/tts"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, voice_name: state.geminiVoice }),
+      signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const blob = await res.blob();
+        return URL.createObjectURL(blob);
+      })
+      .catch((err) => {
+        cache.delete(key);
+        throw err;
+      });
+
+    if (cache.size >= 24) {
+      const oldestKey = cache.keys().next().value;
+      const oldPromise = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      Promise.resolve(oldPromise).then((u) => u && URL.revokeObjectURL(u)).catch(() => {});
+    }
+    cache.set(key, promise);
+    return promise;
+  }
+
+  function speakReply(text) {
     const sentences = splitSentences(text);
     if (!sentences.length) return;
 
     state.playback.sessionId += 1;
     const sid = state.playback.sessionId;
-    window.speechSynthesis.cancel();
+    stopCurrentOutputOnly();
 
     Object.assign(state.playback, {
       isActive: true,
@@ -546,13 +677,9 @@
   }
 
   async function startBookAudio(book, startChunk = 0) {
-    if (!("speechSynthesis" in window)) {
-      showBanner("ఈ బ్రౌజర్‌లో వాయిస్ ప్లేబ్యాక్ (speechSynthesis) అందుబాటులో లేదు.");
-      return;
-    }
     state.playback.sessionId += 1;
     const sid = state.playback.sessionId;
-    window.speechSynthesis.cancel();
+    stopCurrentOutputOnly();
 
     if (state.playback.bookId !== book.id) {
       state.playback.loadedMap.clear();
@@ -617,7 +744,6 @@
     updateAudioBar();
     speakNextSentence(sid);
 
-    // Prefetch ahead cleanly
     if (!p.loadedMap.has(chunkIdx + 3) && chunkIdx + 3 < p.totalChunks) {
       apiJson(`/api/books/${p.bookId}/chunks?offset=${chunkIdx + 1}&limit=20`)
         .then((res) => {
@@ -627,7 +753,7 @@
     }
   }
 
-  function speakNextSentence(sid) {
+  async function speakNextSentence(sid) {
     const p = state.playback;
     if (sid !== p.sessionId || !p.isPlaying) return;
 
@@ -640,7 +766,50 @@
       return;
     }
 
-    const utt = new SpeechSynthesisUtterance(p.sentences[p.sentenceCursor]);
+    const sentence = p.sentences[p.sentenceCursor];
+    if (state.voiceEngine === "server") {
+      try {
+        updateAudioBar("తెలుగు వాయిస్ తయారవుతోంది...");
+        p.abortCtrl = new AbortController();
+        const url = await getServerAudioUrl(sentence, p.abortCtrl.signal);
+        if (sid !== p.sessionId || !p.isPlaying) return;
+
+        // Prefetch next sentence immediately for seamless playback
+        if (p.sentenceCursor + 1 < p.sentences.length) {
+          getServerAudioUrl(p.sentences[p.sentenceCursor + 1]).catch(() => {});
+        }
+
+        const audio = new Audio(url);
+        audio.playbackRate = p.rate;
+        p.currentAudio = audio;
+        updateAudioBar();
+
+        audio.onended = () => {
+          if (sid !== p.sessionId || !p.isPlaying) return;
+          p.sentenceCursor += 1;
+          speakNextSentence(sid);
+        };
+        audio.onerror = () => {
+          if (sid !== p.sessionId || !p.isPlaying) return;
+          p.sentenceCursor += 1;
+          speakNextSentence(sid);
+        };
+        await audio.play();
+      } catch (err) {
+        if (err.name === "AbortError" || sid !== p.sessionId) return;
+        showBanner(`ఆడియో ప్లేబ్యాక్ సమస్య: ${err.message}`);
+        stopAudio();
+      }
+      return;
+    }
+
+    // Browser Offline SpeechSynthesis fallback
+    if (!("speechSynthesis" in window)) {
+      showBanner("ఈ బ్రౌజర్‌లో Offline TTS లేదు. సెట్టింగ్‌లలో 'AI తెలుగు వాయిస్' ఎంచుకోండి.");
+      stopAudio();
+      return;
+    }
+    const utt = new SpeechSynthesisUtterance(sentence);
     utt.lang = "te-IN";
     utt.rate = p.rate;
     const voice = resolveTtsVoice();
@@ -663,18 +832,29 @@
     const p = state.playback;
     if (!p.isActive) return;
     if (p.isPlaying) {
-      p.sessionId += 1;
       p.isPlaying = false;
-      window.speechSynthesis.cancel();
+      if (state.voiceEngine === "server" && p.currentAudio) {
+        p.currentAudio.pause();
+      } else {
+        p.sessionId += 1;
+        stopCurrentOutputOnly();
+      }
       updateAudioBar();
     } else {
       p.isPlaying = true;
-      const sid = ++p.sessionId;
       updateAudioBar();
-      if (p.sentenceCursor < p.sentences.length) {
-        speakNextSentence(sid);
-      } else if (p.isBookMode) {
-        loadAndPlayChunk(sid, p.chunkIndex);
+      if (state.voiceEngine === "server" && p.currentAudio && p.currentAudio.paused) {
+        p.currentAudio.play().catch(() => {
+          const sid = ++p.sessionId;
+          speakNextSentence(sid);
+        });
+      } else {
+        const sid = ++p.sessionId;
+        if (p.sentenceCursor < p.sentences.length) {
+          speakNextSentence(sid);
+        } else if (p.isBookMode) {
+          loadAndPlayChunk(sid, p.chunkIndex);
+        }
       }
     }
   }
@@ -687,7 +867,7 @@
     p.sessionId += 1;
     const sid = p.sessionId;
     p.isPlaying = true;
-    window.speechSynthesis.cancel();
+    stopCurrentOutputOnly();
     await loadAndPlayChunk(sid, nextIdx);
   }
 
@@ -793,9 +973,13 @@
         state.playback.rate = rate;
         updateAudioBar();
         if (state.playback.isPlaying) {
-          const sid = ++state.playback.sessionId;
-          window.speechSynthesis.cancel();
-          speakNextSentence(sid);
+          if (state.voiceEngine === "server" && state.playback.currentAudio) {
+            state.playback.currentAudio.playbackRate = rate;
+          } else {
+            const sid = ++state.playback.sessionId;
+            stopCurrentOutputOnly();
+            speakNextSentence(sid);
+          }
         }
       });
     });
@@ -806,15 +990,22 @@
     });
 
     // Settings Modal
+    $("voice-engine-select").addEventListener("change", syncVoiceSettingsVisibility);
     $("open-settings-btn").addEventListener("click", () => {
       $("api-url-input").value = state.apiBase;
-      populateVoices();
+      $("voice-engine-select").value = state.voiceEngine;
+      $("gemini-voice-select").value = state.geminiVoice;
+      syncVoiceSettingsVisibility();
       $("settings-modal").classList.remove("hidden");
     });
     $("settings-close-btn").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
     $("settings-save-btn").addEventListener("click", () => {
       state.apiBase = $("api-url-input").value.trim().replace(/\/+$/, "");
       localStorage.setItem("thraitha_api_base", state.apiBase);
+      state.voiceEngine = $("voice-engine-select").value || "server";
+      localStorage.setItem("thraitha_voice_engine", state.voiceEngine);
+      state.geminiVoice = $("gemini-voice-select").value || "Kore";
+      localStorage.setItem("thraitha_gemini_voice", state.geminiVoice);
       state.selectedVoiceUri = $("tts-voice-select").value || "";
       localStorage.setItem("thraitha_voice_uri", state.selectedVoiceUri);
       $("settings-modal").classList.add("hidden");

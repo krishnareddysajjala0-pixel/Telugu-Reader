@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -15,6 +15,7 @@ from .db import get_conn, init_db, upsert_book_with_chunks
 from .ingest import ingest_directory
 from .rag import AskResponse, answer_question
 from .text_processing import extract_pdf_to_text, parse_book_meta, split_into_chunks
+from .tts import synthesize_telugu_speech, transcribe_telugu_audio
 
 
 @asynccontextmanager
@@ -55,6 +56,11 @@ def serve_web_app() -> FileResponse:
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
     top_k: int = Field(default=12, ge=1, le=25)
+
+
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+    voice_name: str = Field(default="Kore")
 
 
 @app.get("/api/health")
@@ -159,6 +165,33 @@ def ask(req: AskRequest) -> AskResponse:
     settings = get_settings()
     with get_conn(settings.db_path) as conn:
         return answer_question(conn, req.question.strip(), settings, top_k=req.top_k)
+
+
+@app.post("/api/tts")
+def text_to_speech(req: TtsRequest) -> Response:
+    """Synthesize natural Telugu audio (Gemini TTS with gTTS fallback)."""
+    settings = get_settings()
+    try:
+        audio_bytes, mime_type = synthesize_telugu_speech(req.text, settings, voice_name=req.voice_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"వాయిస్ తయారీలో సమస్య: {exc}") from exc
+    return Response(content=audio_bytes, media_type=mime_type)
+
+
+@app.post("/api/stt")
+async def speech_to_text(audio: UploadFile = File(...)) -> dict[str, str]:
+    """Transcribe spoken Telugu audio into text via Gemini multimodal."""
+    settings = get_settings()
+    raw = await audio.read()
+    try:
+        text = transcribe_telugu_audio(raw, audio.content_type or "audio/webm", settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"వాయిస్ గుర్తింపులో సమస్య: {exc}") from exc
+    return {"text": text}
 
 
 @app.post("/api/books/upload")

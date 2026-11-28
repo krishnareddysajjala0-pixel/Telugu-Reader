@@ -161,8 +161,27 @@
         <label class="field-label" for="api-url-input">బ్యాకెండ్ API URL (ఖాళీగా ఉంచితే ఇదే సర్వర్ వాడుతుంది)</label>
         <input id="api-url-input" type="url" placeholder="ఉదా: http://127.0.0.1:8000" />
 
-        <label class="field-label" for="tts-voice-select">తెలుగు TTS వాయిస్</label>
-        <select id="tts-voice-select"></select>
+        <label class="field-label" for="voice-engine-select">తెలుగు వాయిస్ ఇంజిన్</label>
+        <select id="voice-engine-select">
+          <option value="server">AI తెలుగు వాయిస్ (Gemini Neural — సిఫార్సు)</option>
+          <option value="browser">బ్రౌజర్ / పరికర వాయిస్ (Offline)</option>
+        </select>
+
+        <div id="gemini-voice-wrap">
+          <label class="field-label" for="gemini-voice-select">AI తెలుగు స్వరం (Voice)</label>
+          <select id="gemini-voice-select">
+            <option value="Kore">Kore (ప్రశాంతమైన మహిళా స్వరం)</option>
+            <option value="Aoede">Aoede (మృదువైన మహిళా స్వరం)</option>
+            <option value="Puck">Puck (స్పష్టమైన పురుష స్వరం)</option>
+            <option value="Charon">Charon (గంభీరమైన పురుష స్వరం)</option>
+            <option value="Zephyr">Zephyr (సహజ స్వరం)</option>
+          </select>
+        </div>
+
+        <div id="browser-voice-wrap" class="hidden">
+          <label class="field-label" for="tts-voice-select">బ్రౌజర్ TTS వాయిస్</label>
+          <select id="tts-voice-select"></select>
+        </div>
         <p id="tts-note" class="helper-text"></p>
       </div>
       <div class="modal-footer">

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -88,6 +89,19 @@ class BackendTestCase(unittest.TestCase):
         self.assertEqual(r_js.status_code, 200)
         r_css = self.client.get("/web/styles.css")
         self.assertEqual(r_css.status_code, 200)
+
+    def test_tts_and_stt_endpoints(self) -> None:
+        with patch("app.main.synthesize_telugu_speech", return_value=(b"RIFFdemoWAVE", "audio/wav")):
+            r = self.client.post("/api/tts", json={"text": "నమస్కారం", "voice_name": "Kore"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.headers["content-type"], "audio/wav")
+            self.assertEqual(r.content, b"RIFFdemoWAVE")
+
+        r_stt = self.client.post(
+            "/api/stt",
+            files={"audio": ("q.webm", b"", "audio/webm")},
+        )
+        self.assertEqual(r_stt.status_code, 400)
 
 
 if __name__ == "__main__":
