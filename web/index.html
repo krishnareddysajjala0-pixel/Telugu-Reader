@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="te">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>త్రైత గ్రంథాలయ AI — తెలుగు ఆధ్యాత్మిక వెబ్ యాప్</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Telugu:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/web/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">ॐ</span>
+        <div>
+          <h1>త్రైత గ్రంథాలయ AI</h1>
+          <p id="status-subtitle">సర్వర్ కనెక్షన్ తనిఖీ...</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <label class="toggle-chip" title="AI సమాధానాలను స్వయంచాలకంగా వాయిస్‌లో వినిపించు">
+          <input type="checkbox" id="auto-speak-toggle" checked />
+          <span>వాయిస్ సమాధానం</span>
+        </label>
+        <button id="open-settings-btn" class="icon-btn" type="button" title="సెట్టింగ్‌లు">⚙</button>
+      </div>
+    </header>
+
+    <!-- Status / Error Banner -->
+    <div id="banner" class="banner hidden" role="status">
+      <span id="banner-text"></span>
+      <button id="banner-close" type="button" aria-label="మూసివేయి">✕</button>
+    </div>
+
+    <!-- Main 3-Column Workspace (Desktop) / Tabbed Workspace (Mobile) -->
+    <main class="workspace">
+      <!-- Panel 1: Library (99+ Books) -->
+      <section id="panel-library" class="panel panel-library" data-tab="library">
+        <div class="panel-header">
+          <h2>గ్రంథాలయం</h2>
+          <label class="upload-btn" for="file-upload-input">
+            <span>+ PDF / TXT అప్‌లోడ్</span>
+            <input id="file-upload-input" type="file" accept=".pdf,.txt,application/pdf,text/plain" hidden />
+          </label>
+        </div>
+
+        <div class="search-wrap">
+          <input id="library-search" type="search" placeholder="పుస్తకం పేరు వెతకండి..." />
+        </div>
+
+        <div id="upload-progress" class="progress-bar hidden">
+          <div class="progress-indeterminate"></div>
+        </div>
+
+        <div id="books-list" class="books-list" aria-live="polite"></div>
+      </section>
+
+      <!-- Panel 2: AI Chat & Voice Q&A -->
+      <section id="panel-ask" class="panel panel-ask active-mobile" data-tab="ask">
+        <div class="panel-header">
+          <h2>AI గురువు (ప్రశ్నలు &amp; రిఫరెన్సులు)</h2>
+        </div>
+
+        <div id="sample-chips" class="sample-chips">
+          <button type="button" class="chip" data-q="జీవాత్మ, ఆత్మ, పరమాత్మ తేడా ఏమిటి?">జీవాత్మ, ఆత్మ, పరమాత్మ తేడా ఏమిటి?</button>
+          <button type="button" class="chip" data-q="కర్మ సిద్ధాంతము గురించి భగవద్గీత ఏమి చెబుతోంది?">కర్మ సిద్ధాంతము గురించి భగవద్గీత ఏమి చెబుతోంది?</button>
+          <button type="button" class="chip" data-q="ప్రబోధ పుస్తకం బిగ్గరగా చదివి వినిపించు">ప్రబోధ పుస్తకం బిగ్గరగా చదివి వినిపించు</button>
+        </div>
+
+        <div id="chat-messages" class="chat-messages"></div>
+
+        <form id="ask-form" class="ask-bar">
+          <button id="mic-btn" type="button" class="mic-btn" title="తెలుగు వాయిస్ ప్రశ్న" aria-label="తెలుగు వాయిస్ ప్రశ్న">
+            🎙
+          </button>
+          <textarea
+            id="question-input"
+            rows="1"
+            placeholder="మీ ఆధ్యాత్మిక ప్రశ్న తెలుగులో రాయండి లేదా మైక్ నొక్కి మాట్లాడండి..."
+          ></textarea>
+          <button id="send-btn" type="submit" class="send-btn" title="పంపు">పంపు ➤</button>
+        </form>
+      </section>
+
+      <!-- Panel 3: Book Reader -->
+      <section id="panel-reader" class="panel panel-reader" data-tab="reader">
+        <div class="panel-header reader-header">
+          <div class="reader-title-wrap">
+            <h2 id="reader-title">పుస్తక పఠనం</h2>
+            <p id="reader-meta">చదవడానికి ఎడమవైపు నుండి ఒక పుస్తకాన్ని ఎంచుకోండి</p>
+          </div>
+          <div class="reader-tools">
+            <button id="font-dec-btn" type="button" class="tool-btn" title="అక్షరం చిన్నది">A-</button>
+            <button id="font-inc-btn" type="button" class="tool-btn" title="అక్షరం పెద్దది">A+</button>
+            <button id="toc-btn" type="button" class="tool-btn hidden" title="విషయ సూచిక">సూచిక</button>
+            <button id="listen-book-btn" type="button" class="primary-btn hidden">🔊 వినండి</button>
+          </div>
+        </div>
+
+        <div id="reader-content" class="reader-content">
+          <div class="empty-state">
+            <p>చదవడానికి లేదా బిగ్గరగా వినడానికి <strong>గ్రంథాలయం</strong> నుండి ఒక పుస్తకాన్ని ఎంచుకోండి లేదా AI సమాధానంలోని రిఫరెన్స్ నొక్కండి.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sticky Audio Player Bar -->
+    <footer id="audio-bar" class="audio-bar hidden">
+      <div class="audio-info">
+        <strong id="audio-title">తెలుగు ఆడియో</strong>
+        <span id="audio-sub">భాగం 1</span>
+      </div>
+
+      <div class="audio-controls">
+        <button id="audio-prev-btn" type="button" class="ctrl-btn" title="మునుపటి భాగం">⏮</button>
+        <button id="audio-toggle-btn" type="button" class="ctrl-btn play-btn" title="ప్లే / పాజ్">⏸</button>
+        <button id="audio-next-btn" type="button" class="ctrl-btn" title="తర్వాతి భాగం">⏭</button>
+        <button id="audio-stop-btn" type="button" class="ctrl-btn" title="ఆపు">■</button>
+      </div>
+
+      <div class="speed-pills" id="speed-pills">
+        <button type="button" class="speed-pill" data-rate="0.85">0.85x</button>
+        <button type="button" class="speed-pill active" data-rate="1">1.0x</button>
+        <button type="button" class="speed-pill" data-rate="1.25">1.25x</button>
+        <button type="button" class="speed-pill" data-rate="1.5">1.5x</button>
+      </div>
+    </footer>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-nav" aria-label="ప్రధాన నావిగేషన్">
+      <button type="button" class="nav-btn active" data-target="ask">✨ ప్రశ్నలు</button>
+      <button type="button" class="nav-btn" data-target="library">📚 గ్రంథాలు</button>
+      <button type="button" class="nav-btn" data-target="reader">📖 పఠనం</button>
+    </nav>
+  </div>
+
+  <!-- Table of Contents Modal -->
+  <div id="toc-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="toc-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="toc-modal-title">విషయ సూచిక</h3>
+        <button id="toc-close-btn" type="button" class="icon-btn dark">✕</button>
+      </div>
+      <div id="toc-list" class="toc-list"></div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="settings-modal-title">వెబ్ యాప్ సెట్టింగ్‌లు</h3>
+        <button id="settings-close-btn" type="button" class="icon-btn dark">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="api-url-input">బ్యాకెండ్ API URL (ఖాళీగా ఉంచితే ఇదే సర్వర్ వాడుతుంది)</label>
+        <input id="api-url-input" type="url" placeholder="ఉదా: http://127.0.0.1:8000" />
+
+        <label class="field-label" for="tts-voice-select">తెలుగు TTS వాయిస్</label>
+        <select id="tts-voice-select"></select>
+        <p id="tts-note" class="helper-text"></p>
+      </div>
+      <div class="modal-footer">
+        <button id="settings-save-btn" type="button" class="primary-btn">సేవ్ చేయి</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/web/app.js"></script>
+</body>
+</html>

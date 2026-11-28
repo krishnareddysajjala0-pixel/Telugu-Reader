@@ -79,6 +79,16 @@ class BackendTestCase(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["title_te"], "సుబోధ")
 
+    def test_web_app_served(self) -> None:
+        r_html = self.client.get("/")
+        self.assertEqual(r_html.status_code, 200)
+        self.assertIn("త్రైత గ్రంథాలయ AI", r_html.text)
+
+        r_js = self.client.get("/web/app.js")
+        self.assertEqual(r_js.status_code, 200)
+        r_css = self.client.get("/web/styles.css")
+        self.assertEqual(r_css.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()
