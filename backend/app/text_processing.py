@@ -187,7 +187,7 @@ def split_into_chunks(
     return chunks
 
 
-def extract_pdf_to_text(pdf_bytes: bytes, gemini_client: Any = None, model: str = "gemini-2.5-flash") -> str:
+def extract_pdf_to_text(pdf_bytes: bytes, gemini_client: Any = None, model: str = "gemini-3.8-flash") -> str:
     """Extract clean Telugu Unicode text from a PDF, using Gemini Vision OCR on scanned/legacy pages."""
     import pymupdf
     from google.genai import types

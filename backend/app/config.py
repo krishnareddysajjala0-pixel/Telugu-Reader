@@ -48,6 +48,6 @@ def get_settings() -> Settings:
         gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
         granthalu_dir=Path(os.environ.get("GRANTHALU_DIR", r"D:\granthalu")),
         db_path=db_path,
-        gemini_model=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+        gemini_model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip(),
         embedding_model=os.environ.get("EMBEDDING_MODEL", "gemini-embedding-001").strip(),
     )
