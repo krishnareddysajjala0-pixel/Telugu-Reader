@@ -119,6 +119,32 @@ def detect_read_book_intent(conn: sqlite3.Connection, question: str) -> tuple[in
     return None
 
 
+_FALLBACK_MODELS = (
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+)
+
+
+def _generate_with_fallback(client: Any, primary_model: str, contents: Any, config: Any = None) -> Any:
+    """Call Gemini generate_content, falling back to healthy flash models on transient 503/404 errors."""
+    candidates = list(dict.fromkeys([primary_model, *_FALLBACK_MODELS]))
+    last_exc: Exception | None = None
+    for model_name in candidates:
+        try:
+            return client.models.generate_content(model=model_name, contents=contents, config=config)
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc)
+            if any(code in msg for code in ("503", "UNAVAILABLE", "404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No Gemini models configured")
+
+
 def _translate_to_telugu_terms(question: str, settings: Settings) -> list[str]:
     """If query has little/no Telugu script and Gemini is enabled, derive Telugu keywords."""
     tel_count = len(re.findall(r"[\u0c00-\u0c7f]", question))
@@ -127,9 +153,10 @@ def _translate_to_telugu_terms(question: str, settings: Settings) -> list[str]:
     try:
         from google import genai
         client = genai.Client(api_key=settings.gemini_api_key)
-        resp = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=(
+        resp = _generate_with_fallback(
+            client,
+            settings.gemini_model,
+            (
                 "Convert this spiritual/devotional question into 4 to 6 key Telugu search words "
                 "(comma-separated, Telugu script only, no explanation):\n"
                 f"Question: {question}"
@@ -406,9 +433,10 @@ def answer_question(conn: sqlite3.Connection, question: str, settings: Settings,
         from google.genai import types
 
         client = genai.Client(api_key=settings.gemini_api_key)
-        resp = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=prompt,
+        resp = _generate_with_fallback(
+            client,
+            settings.gemini_model,
+            prompt,
             config=types.GenerateContentConfig(
                 temperature=0.2,
                 response_mime_type="application/json",
